@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""
+Mistral CLI Tool
+A command-line interface for asking questions using the Mistral API.
+"""
+
+import os
+import sys
+import json
+import argparse
+import readline  # For better input handling
+from typing import Optional
+
+# Try to import requests, install if needed
+try:
+    import requests
+except ImportError:
+    print("Installing required dependencies...")
+    import subprocess
+    import site
+    
+    # Install requests in user site-packages
+    subprocess.check_call([
+        sys.executable, "-m", "pip", "install", "--user", "requests"
+    ])
+    
+    # Reload site packages
+    import importlib
+    importlib.reload(site)
+    
+    # Try importing again
+    try:
+        import requests
+    except ImportError:
+        print("Failed to install requests. Please run:")
+        print("pip3 install --user requests")
+        sys.exit(1)
+
+class MistralCLI:
+    def __init__(self, api_key: str, model: str = "mistral-small-latest"):
+        self.api_key = api_key
+        self.model = model
+        self.base_url = "https://api.mistral.ai/v1/chat/completions"
+        self.headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json"
+        }
+        self.conversation_history = []
+    
+    def ask_question(self, question: str, system_prompt: Optional[str] = None) -> str:
+        """Send a question to Mistral API and return the response."""
+        messages = []
+        
+        # Add system prompt if provided
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        
+        # Add conversation history for context
+        messages.extend(self.conversation_history)
+        
+        # Add current question
+        messages.append({"role": "user", "content": question})
+        
+        payload = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": 0.7,
+            "max_tokens": 4000,
+            "stream": False
+        }
+        
+        try:
+            response = requests.post(self.base_url, headers=self.headers, json=payload)
+            
+            # Handle specific error scenarios
+            if response.status_code == 401:
+                return "❌ Invalid Mistral API key. Check your API key at console.mistral.ai"
+            elif response.status_code == 402:
+                return "❌ Payment required. Check your Mistral account balance at console.mistral.ai"
+            elif response.status_code == 429:
+                return "❌ Rate limit exceeded. Please wait a moment and try again."
+            elif response.status_code == 404:
+                return f"❌ Model '{self.model}' not found. Try: mistral-small-latest, mistral-medium-latest, or mistral-large-latest"
+            
+            response.raise_for_status()
+            
+            data = response.json()
+            answer = data["choices"][0]["message"]["content"]
+            
+            # Update conversation history
+            self.conversation_history.append({"role": "user", "content": question})
+            self.conversation_history.append({"role": "assistant", "content": answer})
+            
+            # Keep conversation history manageable (last 10 exchanges)
+            if len(self.conversation_history) > 20:
+                self.conversation_history = self.conversation_history[-20:]
+            
+            return answer
+            
+        except requests.exceptions.ConnectionError:
+            return "❌ Cannot connect to Mistral API. Check your internet connection."
+        except requests.exceptions.RequestException as e:
+            return f"❌ Request error: {e}"
+        except KeyError as e:
+            return f"❌ Unexpected response format: {e}"
+        except Exception as e:
+            return f"❌ Unexpected error: {e}"
+    
+    def clear_history(self):
+        """Clear conversation history."""
+        self.conversation_history = []
+        print("✅ Conversation history cleared.")
+    
+    def interactive_mode(self, system_prompt: Optional[str] = None):
+        """Start interactive chat mode."""
+        print("🤖 Mistral CLI - Interactive Mode")
+        print(f"📱 Model: {self.model}")
+        print("💬 Type 'exit', 'quit', or press Ctrl+C to exit")
+        print("🧹 Type 'clear' to clear conversation history")
+        print("❓ Type 'help' for commands")
+        print("-" * 50)
+        
+        if system_prompt:
+            print(f"🎯 System prompt: {system_prompt}")
+            print("-" * 50)
+        
+        while True:
+            try:
+                question = input("\n> ").strip()
+                
+                if not question:
+                    continue
+                
+                if question.lower() in ['exit', 'quit']:
+                    print("👋 Au revoir!")
+                    break
+                
+                if question.lower() == 'clear':
+                    self.clear_history()
+                    continue
+                
+                if question.lower() == 'help':
+                    print("\n📋 Commands:")
+                    print("  exit/quit - Exit the program")
+                    print("  clear     - Clear conversation history")
+                    print("  help      - Show this help message")
+                    print("\n🎯 Available models:")
+                    print("  mistral-small-latest  - Fast and efficient")
+                    print("  mistral-medium-latest - Balanced performance")
+                    print("  mistral-large-latest  - Most capable")
+                    continue
+                
+                print("🤔 Thinking...")
+                answer = self.ask_question(question, system_prompt)
+                print(f"\n{answer}")
+                
+            except KeyboardInterrupt:
+                print("\n\n👋 Au revoir!")
+                break
+            except EOFError:
+                print("\n👋 Au revoir!")
+                break
+
+def load_config():
+    """Load configuration from config file or environment."""
+    config_paths = [
+        os.path.expanduser("~/.config/mistral-cli/config.json"),
+        os.path.expanduser("~/.mistral-cli.json"),
+        "./mistral-cli.json"
+    ]
+    
+    for config_path in config_paths:
+        if os.path.exists(config_path):
+            try:
+                with open(config_path, 'r') as f:
+                    return json.load(f)
+            except Exception as e:
+                print(f"❌ Error loading config from {config_path}: {e}")
+    
+    return {}
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Mistral CLI - Ask questions using Mistral AI API",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+🌟 EXAMPLES:
+  %(prog)s "What is the capital of France?"
+  %(prog)s -i                                     # Interactive mode
+  %(prog)s -s "You are a Python expert" "How to sort a list?"
+  %(prog)s -m mistral-large-latest "Explain quantum computing"
+
+🔑 SETUP:
+  Get your free API key at: https://console.mistral.ai
+  
+  Set your API key via:
+  - Environment: export MISTRAL_API_KEY="your-key"
+  - Config file: ~/.config/mistral-cli/config.json
+  - Command line: --api-key YOUR_KEY
+
+📝 CONFIG FILE FORMAT:
+  {
+    "api_key": "your-mistral-api-key-here",
+    "model": "mistral-small-latest"
+  }
+
+🎯 AVAILABLE MODELS:
+  mistral-small-latest   - Fast and efficient (default)
+  mistral-medium-latest  - Balanced performance  
+  mistral-large-latest   - Most capable
+        """
+    )
+    
+    parser.add_argument("question", nargs="?", help="Question to ask Mistral")
+    parser.add_argument("-k", "--api-key", help="Mistral API key")
+    parser.add_argument("-m", "--model", default="mistral-small-latest",
+                       choices=["mistral-small-latest", "mistral-medium-latest", "mistral-large-latest"],
+                       help="Model to use (default: mistral-small-latest)")
+    parser.add_argument("-s", "--system", help="System prompt")
+    parser.add_argument("-i", "--interactive", action="store_true", 
+                       help="Start interactive mode")
+    parser.add_argument("--config", help="Path to config file")
+    
+    args = parser.parse_args()
+    
+    # Load configuration
+    config = load_config()
+    if args.config and os.path.exists(args.config):
+        try:
+            with open(args.config, 'r') as f:
+                config.update(json.load(f))
+        except Exception as e:
+            print(f"❌ Error loading config file: {e}")
+            sys.exit(1)
+    
+    # Get API key
+    api_key = (args.api_key or 
+              config.get("api_key") or 
+              os.environ.get("MISTRAL_API_KEY"))
+    
+    if not api_key:
+        print("❌ Mistral API key not found!")
+        print("🔑 Get your free API key at: https://console.mistral.ai")
+        print("\n📝 Set it via:")
+        print("  - Command line: --api-key YOUR_KEY")
+        print("  - Environment: export MISTRAL_API_KEY=YOUR_KEY")
+        print("  - Config file: ~/.config/mistral-cli/config.json")
+        sys.exit(1)
+    
+    # Get model
+    model = args.model or config.get("model", "mistral-small-latest")
+    
+    try:
+        # Initialize CLI
+        cli = MistralCLI(api_key, model)
+        
+        if args.interactive or not args.question:
+            # Interactive mode
+            cli.interactive_mode(args.system)
+        else:
+            # Single question mode
+            answer = cli.ask_question(args.question, args.system)
+            print(answer)
+            
+    except Exception as e:
+        print(f"❌ Error: {e}")
+        sys.exit(1)
+
+if __name__ == "__main__":
+    main()
